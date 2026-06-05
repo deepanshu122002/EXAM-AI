@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 
 from rag.embedder import embed_query
 from rag.vectorstore import retrieve_similar
+from rag.llm_client import get_llm_client
 
 load_dotenv()
 
@@ -14,18 +15,7 @@ LLM_MODEL    = os.getenv("LLM_MODEL", "llama3-8b-8192")
 
 # ─── LLM Client ───────────────────────────────────────────────────────────────
 
-def get_llm_client():
-    if LLM_PROVIDER == "groq":
-        from groq import Groq
-        return Groq(api_key=os.getenv("GROQ_API_KEY"))
-    elif LLM_PROVIDER == "openai":
-        from openai import OpenAI
-        return OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-    elif LLM_PROVIDER == "anthropic":
-        import anthropic
-        return anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
-    else:
-        raise ValueError(f"Unknown LLM provider: {LLM_PROVIDER}")
+
 
 def call_llm(prompt: str) -> str:
     client = get_llm_client()

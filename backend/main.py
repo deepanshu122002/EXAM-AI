@@ -15,6 +15,11 @@ from rag.evaluator    import evaluate_answers
 from models           import GenerateResponse, AnswerSubmit, ExamResult
 from database         import ExamResultDB
 import json, time
+import base64
+from fastapi import UploadFile, File, Form
+from rag.llm_client import get_llm_client, LLM_PROVIDER
+import re
+import traceback
 
 load_dotenv()
 
@@ -201,3 +206,123 @@ def get_results(session_id: str, db: Session = Depends(get_db)):
         }
         for r in results
     ]
+    
+@app.post("/check-answers")
+async def check_answers(
+    answer_sheet: UploadFile = File(...),
+    questions: str = Form(...)
+):
+    try:
+        # Read the uploaded file
+        contents = await answer_sheet.read()
+        filename = answer_sheet.filename.lower()
+
+        if filename.endswith(".pdf"):
+            media_type = "application/pdf"
+        elif filename.endswith(".png"):
+            media_type = "image/png"
+        else:
+            media_type = "image/jpeg"
+
+        # Convert to base64
+        b64 = base64.standard_b64encode(contents).decode("utf-8")
+
+        prompt = f"""You are an expert teacher evaluating a student's handwritten answer sheet.
+
+The questions are:
+{questions}
+
+Look at the handwritten answer sheet image provided and:
+1. Extract what the student has written for each question
+2. Evaluate each answer
+3. Assign marks fairly
+
+Return ONLY a valid JSON object in this exact format (no markdown, no extra text):
+{{
+  "total_marks": <sum of all max marks>,
+  "obtained_marks": <sum of marks student got>,
+  "percentage": <percentage as float>,
+  "overall_feedback": "<2 sentence overall feedback>",
+  "strengths": ["<strength 1>", "<strength 2>"],
+  "weaknesses": ["<weakness 1>", "<weakness 2>"],
+  "questions": [
+    {{
+      "question_no": 1,
+      "question": "<question text>",
+      "max_marks": <marks from question>,
+      "marks_obtained": <marks awarded>,
+      "status": "correct",
+      "student_answer": "<what student wrote>",
+      "feedback": "<specific feedback for this answer>"
+    }}
+  ]
+}}
+
+status must be exactly one of: correct, partial, incorrect"""
+
+        client = get_llm_client()
+
+        if LLM_PROVIDER == "groq":
+            response = client.chat.completions.create(
+                model="meta-llama/llama-4-scout-17b-16e-instruct",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": f"data:{media_type};base64,{b64}"
+                                }
+                            },
+                            {
+                                "type": "text",
+                                "text": prompt
+                            }
+                        ]
+                    }
+                ],
+                max_tokens=2000,
+                temperature=0.3
+            )
+            raw = response.choices[0].message.content
+
+        elif LLM_PROVIDER == "anthropic":
+            response = client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=2000,
+                messages=[{
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": media_type,
+                                "data": b64
+                            }
+                        },
+                        {"type": "text", "text": prompt}
+                    ]
+                }]
+            )
+            raw = response.content[0].text
+
+        else:
+            raise ValueError(f"Provider '{LLM_PROVIDER}' does not support vision.")
+
+        # Clean and parse JSON
+        raw = raw.strip()
+        raw = re.sub(r"^```json\s*", "", raw)
+        raw = re.sub(r"^```\s*",     "", raw)
+        raw = re.sub(r"\s*```$",     "", raw)
+        raw = raw.strip()
+
+        print("LLM RAW RESPONSE:", raw[:500])  # debug log
+
+        return json.loads(raw)
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Evaluation failed: {str(e)}")
